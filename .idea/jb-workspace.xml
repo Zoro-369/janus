@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="WorkspaceSettings">
+    <project name="analytics-service" path="$PROJECT_DIR$/analytics-service" />
+    <project name="smart-gateway-service" path="$PROJECT_DIR$/smart-gateway-service" />
+    <project name="api-management-service" path="$PROJECT_DIR$/api-management-service" />
+    <option name="workspace" value="true" />
+  </component>
+</project>
