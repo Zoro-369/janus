@@ -7,9 +7,11 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
 
+@Slf4j
 @Service
 public class RateLimitingService {
     private final long WINDOW_SECONDS = 60;
@@ -20,13 +22,17 @@ public class RateLimitingService {
     public RateLimitingService(StringRedisTemplate redisTemplate) {
         this.redisTemplate = redisTemplate;
 
+
         this.rateLimitScript = new DefaultRedisScript<String>();
+
         this.rateLimitScript.setScriptText(
                 "local current = redis.call('INCR', KEYS[1]); " +
                         "if current == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; " +
                         "local ttl = redis.call('TTL', KEYS[1]); " +
-                        "return toString(current) .. ':' .. toString(ttl);"
+                        "return tostring(current) .. ':' .. tostring(ttl);"
         );
+
+        this.rateLimitScript.setResultType(String.class);
     }
     public RateLimitResult check(GatewayRoute route, String clientIp){
         if(route.getRequestsPerMinute() == null){
@@ -52,6 +58,7 @@ public class RateLimitingService {
             throw exception;
         }
         catch (Exception exception){
+            log.error("Redis rate-limit check failed for route {}", route.getRouteId(), exception);
             throw unavailable();
         }
     }

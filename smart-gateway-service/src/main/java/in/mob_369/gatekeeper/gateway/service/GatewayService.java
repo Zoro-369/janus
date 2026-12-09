@@ -4,6 +4,7 @@ import in.mob_369.gatekeeper.gateway.dto.responseDto.CompiledRoute;
 import in.mob_369.gatekeeper.gateway.dto.responseDto.GatewayErrorResponse;
 import in.mob_369.gatekeeper.gateway.dto.responseDto.GatewayRoute;
 import in.mob_369.gatekeeper.gateway.dto.responseDto.RateLimitResult;
+import in.mob_369.gatekeeper.gateway.exception.GatewayPolicyException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -22,11 +23,13 @@ public class GatewayService {
     private final RouteRegistry routeRegistry;
     private final ObjectMapper objectMapper;
     private final RateLimitingService rateLimitingService;
+    private final UpstreamProxyService upstreamProxyService;
 
-    public GatewayService(RouteRegistry routeRegistry, ObjectMapper objectMapper, RateLimitingService rateLimitingService) {
+    public GatewayService(RouteRegistry routeRegistry, ObjectMapper objectMapper, RateLimitingService rateLimitingService, UpstreamProxyService upstreamProxyService) {
         this.routeRegistry = routeRegistry;
         this.objectMapper = objectMapper;
         this.rateLimitingService = rateLimitingService;
+        this.upstreamProxyService = upstreamProxyService;
     }
 
     public ResponseEntity<byte[]>   handle(HttpServletRequest request){
@@ -75,14 +78,14 @@ public class GatewayService {
         }}
 
         // TODO (Week 3): idempotency check goes here.
-        // TODO (Day 2): forward the request to the upstream instead of this placeholder.
-        return error(
-                HttpStatus.NOT_IMPLEMENTED,
-                "Route '" + route.getRouteId() + "' matched, but forwarding to "
-                        + route.getTargetBaseUrl() + " is not implemented yet",
-                correlationId,
-                policyHeaders
-        );
+
+        try {
+            return upstreamProxyService.forward(request, compiledRoute, correlationId, policyHeaders);
+        } catch (GatewayPolicyException e) {
+            outcome = e.getOutcome();
+            statusCode = e.getStatus().value();
+            return error(e.getStatus(), e.getMessage(), correlationId, policyHeaders);
+        }
     }
 
     private String correlationId(HttpServletRequest request){

@@ -3,7 +3,7 @@ services:
   redis:
     image: redis:8-alpine
     ports:
-      - "63799:6379"
+      - "6379:6379"
 
   kafka:
     image: apache/kafka:4.1.1
