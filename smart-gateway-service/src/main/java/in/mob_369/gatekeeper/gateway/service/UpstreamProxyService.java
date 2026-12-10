@@ -2,8 +2,11 @@ package in.mob_369.gatekeeper.gateway.service;
 
 import in.mob_369.gatekeeper.gateway.dto.responseDto.CompiledRoute;
 import in.mob_369.gatekeeper.gateway.dto.responseDto.GatewayRoute;
+import in.mob_369.gatekeeper.gateway.dto.responseDto.HeaderRule;
 import in.mob_369.gatekeeper.gateway.exception.GatewayPolicyException;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -16,13 +19,19 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Service
 public class UpstreamProxyService {
+
+    private static final Logger log = LoggerFactory.getLogger(UpstreamProxyService.class);
 
     // Hop-by-hop headers belong to one connection and must not be relayed.
     // Host / Content-Length / Expect are set by the HTTP client itself (and it refuses
@@ -31,6 +40,9 @@ public class UpstreamProxyService {
             "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
             "te", "trailer", "transfer-encoding", "upgrade",
             "host", "content-length", "expect", "http2-settings");
+
+    // RFC 7230 "token": the characters allowed in a header name
+    private static final Pattern HEADER_NAME = Pattern.compile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$");
 
     private static final int MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024;   // 10 MB
 
@@ -76,15 +88,17 @@ public class UpstreamProxyService {
                     "METHOD_NOT_FORWARDABLE");
         }
 
-        // 3. headers: client's headers (filtered) + the ones only a proxy can add
-        copyRequestHeaders(request, upstreamRequest);
+        // 3. headers: client's headers (minus REMOVE rules) + forwarding headers + ADD rules
+        List<HeaderRule> requestRules = rulesFor(route, "REQUEST");
+        copyRequestHeaders(request, upstreamRequest, namesToRemove(requestRules));
         addForwardingHeaders(request, upstreamRequest, correlationId);
+        applyAddRules(requestRules, upstreamRequest);
 
         // 4. call the upstream
         try {
             HttpResponse<byte[]> upstream =
                     httpClient.send(upstreamRequest.build(), HttpResponse.BodyHandlers.ofByteArray());
-            return toResponse(upstream, correlationId, headers);
+            return toResponse(upstream, route, correlationId, headers);
 
         } catch (HttpTimeoutException e) {          // must come before IOException (it is a subclass)
             throw new GatewayPolicyException(HttpStatus.GATEWAY_TIMEOUT,
@@ -101,6 +115,8 @@ public class UpstreamProxyService {
                     "UPSTREAM_INTERRUPTED");
         }
     }
+
+    // ---------------------------------------------------------------- body / method
 
     private byte[] readBody(HttpServletRequest request) {
         // cheap check first: the client told us up front that the body is too big
@@ -142,11 +158,15 @@ public class UpstreamProxyService {
         }
     }
 
-    private void copyRequestHeaders(HttpServletRequest request, HttpRequest.Builder builder) {
+    // ---------------------------------------------------------------- request headers
+
+    private void copyRequestHeaders(HttpServletRequest request, HttpRequest.Builder builder,
+                                    Set<String> removedByRules) {
         Enumeration<String> names = request.getHeaderNames();
         while (names.hasMoreElements()) {
             String name = names.nextElement();
-            if (SKIPPED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+            String lowerName = name.toLowerCase(Locale.ROOT);
+            if (SKIPPED_HEADERS.contains(lowerName) || removedByRules.contains(lowerName)) {
                 continue;
             }
             Enumeration<String> values = request.getHeaders(name);
@@ -176,17 +196,92 @@ public class UpstreamProxyService {
         builder.setHeader("X-Correlation-Id", correlationId);
     }
 
-    private ResponseEntity<byte[]> toResponse(HttpResponse<byte[]> upstream,
+    // ---------------------------------------------------------------- response
+
+    private ResponseEntity<byte[]> toResponse(HttpResponse<byte[]> upstream, GatewayRoute route,
                                               String correlationId, HttpHeaders headers) {
+
+        List<HeaderRule> responseRules = rulesFor(route, "RESPONSE");
+        Set<String> removedByRules = namesToRemove(responseRules);
+
         upstream.headers().map().forEach((name, values) -> {
-            if (!SKIPPED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+            String lowerName = name.toLowerCase(Locale.ROOT);
+            if (!SKIPPED_HEADERS.contains(lowerName) && !removedByRules.contains(lowerName)) {
                 values.forEach(value -> headers.add(name, value));
             }
         });
+
+        for (HeaderRule rule : responseRules) {
+            if (isAddRule(rule)) {
+                headers.set(rule.getHeaderName(), rule.getHeaderValue());
+            }
+        }
         headers.set("X-Correlation-Id", correlationId);
 
         return ResponseEntity.status(upstream.statusCode())
                 .headers(headers)
                 .body(upstream.body());
+    }
+
+    // ---------------------------------------------------------------- header rules
+    //
+    // direction REQUEST  -> applied to the request sent to the upstream
+    // direction RESPONSE -> applied to the response sent back to the client
+    // action    REMOVE   -> drop that header (response: only headers coming from the upstream)
+    // action    ADD      -> set that header, replacing any existing value
+    // REMOVE rules are applied first, then ADD rules.
+
+    private List<HeaderRule> rulesFor(GatewayRoute route, String direction) {
+        List<HeaderRule> rules = new ArrayList<>();
+        for (HeaderRule rule : route.getHeaderRules()) {
+            if (!direction.equalsIgnoreCase(rule.getDirection())) {
+                continue;
+            }
+            if (!isUsable(rule)) {
+                log.warn("Ignoring unusable header rule on route '{}': {} {} '{}'",
+                        route.getRouteId(), rule.getDirection(), rule.getAction(), rule.getHeaderName());
+                continue;
+            }
+            rules.add(rule);
+        }
+        return rules;
+    }
+
+    private Set<String> namesToRemove(List<HeaderRule> rules) {
+        Set<String> names = new HashSet<>();
+        for (HeaderRule rule : rules) {
+            if ("REMOVE".equalsIgnoreCase(rule.getAction())) {
+                names.add(rule.getHeaderName().toLowerCase(Locale.ROOT));
+            }
+        }
+        return names;
+    }
+
+    private void applyAddRules(List<HeaderRule> rules, HttpRequest.Builder builder) {
+        for (HeaderRule rule : rules) {
+            if (isAddRule(rule)) {
+                builder.setHeader(rule.getHeaderName(), rule.getHeaderValue());
+            }
+        }
+    }
+
+    private boolean isAddRule(HeaderRule rule) {
+        return "ADD".equalsIgnoreCase(rule.getAction())
+                && rule.getHeaderValue() != null
+                && !rule.getHeaderValue().isBlank();
+    }
+
+    // Tenants configure these rules, so they are treated as untrusted input.
+    private boolean isUsable(HeaderRule rule) {
+        String name = rule.getHeaderName();
+        if (name == null || !HEADER_NAME.matcher(name).matches()) {
+            return false;                                   // not a legal header name
+        }
+        String lowerName = name.toLowerCase(Locale.ROOT);
+        if (SKIPPED_HEADERS.contains(lowerName) || lowerName.equals("x-correlation-id")) {
+            return false;                                   // connection-level or gateway-owned
+        }
+        String value = rule.getHeaderValue();
+        return value == null || (value.indexOf('\r') < 0 && value.indexOf('\n') < 0);   // no header injection
     }
 }

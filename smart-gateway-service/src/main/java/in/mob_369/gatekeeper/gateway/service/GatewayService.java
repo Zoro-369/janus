@@ -16,10 +16,11 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.Optional;
-
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 @Service
 public class GatewayService {
-
+    private static final Logger log = LoggerFactory.getLogger(GatewayService.class);
     private final RouteRegistry routeRegistry;
     private final ObjectMapper objectMapper;
     private final RateLimitingService rateLimitingService;
@@ -31,8 +32,19 @@ public class GatewayService {
         this.rateLimitingService = rateLimitingService;
         this.upstreamProxyService = upstreamProxyService;
     }
-
-    public ResponseEntity<byte[]>   handle(HttpServletRequest request){
+    public ResponseEntity<byte[]> handle(HttpServletRequest request) {
+        String correlationId = correlationId(request);
+        try {
+            return process(request, correlationId);
+        } catch (GatewayPolicyException e) {
+            // e.g. the rate limiter couldn't reach Redis (503)
+            return error(e.getStatus(), e.getMessage(), correlationId, null);
+        } catch (Exception e) {
+            log.error("Unhandled gateway error, correlationId={}", correlationId, e);
+            return error(HttpStatus.INTERNAL_SERVER_ERROR, "Internal gateway error", correlationId, null);
+        }
+    }
+    public ResponseEntity<byte[]>   process(HttpServletRequest request,String correlationId){
 
         long startedAt = System.nanoTime();
 
@@ -42,7 +54,7 @@ public class GatewayService {
         HttpHeaders policyHeaders = new HttpHeaders();
 
 
-        String correlationId = correlationId(request);
+
         Optional<CompiledRoute> matchedRoute = routeRegistry.find(request.getRequestURI());
 
         if(!matchedRoute.isPresent()){
