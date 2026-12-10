@@ -9,15 +9,15 @@ import java.net.URI;
  *   route pathPattern      = /acme/orders/**   (sourcePathPrefix = /acme/orders)
  *   route targetBaseUrl    = https://httpbin.org
  *   route targetPathPrefix = /anything
- *   incoming path          = /acme/orders/1/items
- *   result                 = https://httpbin.org/anything/1/items
+ *   incoming request       = /acme/orders/1/items?status=open
+ *   result                 = https://httpbin.org/anything/1/items?status=open
  */
 public final class UpstreamUrlBuilder {
 
     private UpstreamUrlBuilder() {
     }
 
-    public static URI build(String requestPath, String sourcePathPrefix,
+    public static URI build(String requestPath, String rawQuery, String sourcePathPrefix,
                             String targetBaseUrl, String targetPathPrefix) {
 
         if (!requestPath.startsWith(sourcePathPrefix)) {
@@ -28,7 +28,13 @@ public final class UpstreamUrlBuilder {
         // whatever comes after the route's own prefix, e.g. "/1/items" (still URL-encoded)
         String remainder = requestPath.substring(sourcePathPrefix.length());
 
-        return URI.create(trimTrailingSlashes(targetBaseUrl) + normalizePrefix(targetPathPrefix) + remainder);
+        String url = trimTrailingSlashes(targetBaseUrl) + normalizePrefix(targetPathPrefix) + remainder;
+
+        // pass the query string through exactly as the client sent it (still encoded)
+        if (rawQuery != null && !rawQuery.isEmpty()) {
+            url = url + "?" + rawQuery;
+        }
+        return URI.create(url);
     }
 
     private static String normalizePrefix(String prefix) {
