@@ -1,0 +1,16 @@
+# secrets and local config
+.env
+!.env.example
+
+# logs
+*.log
+
+# IDE
+.idea/
+*.iml
+
+# build output
+target/
+
+# OS
+.DS_Store
