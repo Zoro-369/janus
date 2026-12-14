@@ -36,8 +36,10 @@ services:
     ports:
       - "3306:3306"
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-StrongPass123!}
-      MYSQL_DATABASE: gatekeeper_management
+        MYSQL_ROOT_PASSWORD: ${GATEKEEPER_DB_ROOT_PASSWORD:?set GATEKEEPER_DB_ROOT_PASSWORD in .env}
+        MYSQL_DATABASE: gatekeeper_management
+        MYSQL_USER: ${GATEKEEPER_DB_USER:?set GATEKEEPER_DB_USER in .env}
+        MYSQL_PASSWORD: ${GATEKEEPER_DB_PASSWORD:?set GATEKEEPER_DB_PASSWORD in .env}
     volumes:
       - mysql-data:/var/lib/mysql
 

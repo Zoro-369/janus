@@ -13,6 +13,9 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class GatewayConfigurationKafkaPublisher {
 
+    private static final Logger log = LoggerFactory.getLogger(GatewayConfigurationKafkaPublisher.class);
+
+
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
     private final String topic;
@@ -33,10 +36,15 @@ public class GatewayConfigurationKafkaPublisher {
 
         try {
             kafkaTemplate.send(topic, key, objectMapper.writeValueAsString(event))
-                    .whenComplete((result, exception) -> {});
+                    .whenComplete((result, exception) -> {
+                        if (exception != null) {
+                            log.error("Failed to publish gateway configuration event {}",
+                                    event.getEventId(), exception);
+                        }
+                    });
         }
         catch(Exception exception) {
-            System.out.println("Could not create Gateway configuration event " + event.getEventId());
+            log.error("Could not create gateway configuration event {}", event.getEventId(), exception);
         }
     }
 }
